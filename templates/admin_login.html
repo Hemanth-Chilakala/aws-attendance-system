@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Admin Portal Login · Smart Attendance{% endblock %}
+
+{% block content %}
+  <div class="center-shell">
+    <div class="card login-card stack">
+      <div class="big-icon">🔒</div>
+      <div>
+        <h2 class="section-title" style="margin-bottom: 6px;">Admin Portal</h2>
+        <p class="section-subtitle">
+          Sign in to manage registrations, today’s attendance, absent users, CSV export, and registered persons.
+        </p>
+      </div>
+
+      <div class="row">
+        <span class="badge {{ 'badge-success' if aws_connected else 'badge-danger' }}">
+          AWS {{ 'connected' if aws_connected else 'not connected' }}
+        </span>
+      </div>
+
+      <form method="post" action="{{ url_for('admin_login') }}">
+        <label>
+          Admin password
+          <input type="password" name="password" placeholder="Enter admin password" required>
+        </label>
+        <button class="btn btn-primary" type="submit">Login to Admin Portal</button>
+      </form>
+
+      <div class="small">
+        The admin password is hardcoded in <span class="mono">app.py</span> as requested.
+        Change it before exposing the system outside your local network.
+      </div>
+    </div>
+  </div>
+{% endblock %}

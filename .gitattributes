@@ -1,0 +1,7 @@
+# Normalize line endings on commit; auto-detect text vs binary.
+* text=auto
+
+# Treat databases as binary.
+*.db binary
+*.sqlite binary
+*.sqlite3 binary

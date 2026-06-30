@@ -1,0 +1,384 @@
+{% extends "base.html" %}
+{% block title %}User Portal · Smart Attendance{% endblock %}
+
+{% block content %}
+  <section class="hero">
+    <div class="card stack">
+      <div>
+        <h2>User Attendance Portal</h2>
+        <p class="section-subtitle">
+          Start the camera, verify your location, and scan your face to mark attendance.
+          You can also search your own attendance history using your name or person ID.
+        </p>
+      </div>
+      <div class="row">
+        <span id="locationBadge" class="status-pill status-warning">Checking location…</span>
+        <span class="badge badge-neutral">Today: {{ public_config.today }}</span>
+      </div>
+      <div class="small">
+        The admin portal is available at <span class="mono">/admin</span> and protected by a password.
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div>
+        <div class="small">Attendance site</div>
+        <div style="font-size: 1.15rem; font-weight: 800; margin-top: 6px;">{{ public_config.site_name }}</div>
+      </div>
+      <div id="locationDetails" class="small">
+        {% if public_config.geofence.enabled %}
+          Range limit: {{ public_config.geofence.radius_meters }} meters.
+        {% else %}
+          Location enforcement is currently disabled in the backend configuration.
+        {% endif %}
+      </div>
+      <div class="small">
+        For the browser portal, camera access works on <span class="mono">localhost</span> or over HTTPS.
+      </div>
+    </div>
+  </section>
+
+  <section id="history" class="grid-2">
+    <div class="card stack">
+      <div class="spaced">
+        <div>
+          <div class="section-title">Camera Scan</div>
+          <div class="section-subtitle">Use your browser camera to mark yourself present.</div>
+        </div>
+        <span id="cameraBadge" class="badge badge-neutral">Camera idle</span>
+      </div>
+
+      <div class="camera-shell">
+        <video id="cameraVideo" autoplay playsinline muted></video>
+      </div>
+      <canvas id="captureCanvas" style="display:none;"></canvas>
+
+      <div class="row">
+        <button id="startCameraBtn" class="btn btn-primary" type="button">Start Camera</button>
+        <button id="stopCameraBtn" class="btn btn-secondary" type="button">Stop Camera</button>
+        <button id="scanBtn" class="btn btn-secondary" type="button">Scan & Mark Attendance</button>
+      </div>
+
+      <div id="scanResult" class="result-box">
+        <strong>Ready to scan</strong>
+        <div class="muted">Start the camera, allow location if prompted, then scan your face.</div>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div>
+        <div class="section-title">Check My Attendance History</div>
+        <div class="section-subtitle">Enter your name or person ID to see your attendance records.</div>
+      </div>
+
+      <form id="historyForm">
+        <label>
+          Name or person ID
+          <input id="historyQuery" type="text" name="query" placeholder="Example: Ananya or EMP-1001" required>
+        </label>
+        <div class="row">
+          <button class="btn btn-primary" type="submit">Search History</button>
+        </div>
+      </form>
+
+      <div id="historyResults" class="stack">
+        <div class="empty">No search yet. Enter a name or ID to load attendance history.</div>
+      </div>
+    </div>
+  </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const publicConfig = {{ public_config | tojson }};
+  let currentStream = null;
+  let locationWatchId = null;
+  let currentLocation = { latitude: null, longitude: null, accuracy: null };
+
+  const videoEl = document.getElementById('cameraVideo');
+  const canvasEl = document.getElementById('captureCanvas');
+  const scanResultEl = document.getElementById('scanResult');
+  const locationBadgeEl = document.getElementById('locationBadge');
+  const locationDetailsEl = document.getElementById('locationDetails');
+  const cameraBadgeEl = document.getElementById('cameraBadge');
+  const historyResultsEl = document.getElementById('historyResults');
+
+  function setBadge(element, variant, text) {
+    element.className = `status-pill status-${variant}`;
+    element.textContent = text;
+  }
+
+  function setCameraBadge(text, variant = 'neutral') {
+    cameraBadgeEl.className = `badge badge-${variant}`;
+    cameraBadgeEl.textContent = text;
+  }
+
+  function setScanResult(title, message, variant = 'neutral') {
+    const map = {
+      success: 'status-success',
+      warning: 'status-warning',
+      danger: 'status-danger',
+      neutral: 'status-neutral'
+    };
+
+    scanResultEl.className = 'result-box';
+    scanResultEl.innerHTML = `<strong>${title}</strong><div class="muted">${message}</div>`;
+    scanResultEl.style.borderColor = variant === 'success' ? '#a7f3d0' : variant === 'danger' ? '#fecaca' : variant === 'warning' ? '#fde68a' : '#d9e2ec';
+    scanResultEl.style.background = variant === 'success' ? '#f0fdf4' : variant === 'danger' ? '#fef2f2' : variant === 'warning' ? '#fff7ed' : '#f8fafc';
+  }
+
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const toRad = (value) => value * Math.PI / 180;
+    const R = 6371000;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2
+      + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  }
+
+  function refreshLocationState() {
+    if (!publicConfig.geofence.enabled) {
+      setBadge(locationBadgeEl, 'neutral', 'Location not required');
+      locationDetailsEl.textContent = 'Attendance can be marked without geofence verification because no site coordinates are configured in .env.';
+      return;
+    }
+
+    if (currentLocation.latitude === null || currentLocation.longitude === null) {
+      setBadge(locationBadgeEl, 'warning', 'Waiting for location permission');
+      locationDetailsEl.textContent = `Allow browser location access to verify you are within ${publicConfig.geofence.radius_meters} meters of ${publicConfig.site_name}.`;
+      return;
+    }
+
+    const distance = haversineMeters(
+      currentLocation.latitude,
+      currentLocation.longitude,
+      publicConfig.geofence.latitude,
+      publicConfig.geofence.longitude,
+    );
+
+    const withinRange = distance <= publicConfig.geofence.radius_meters;
+    const roundedDistance = Math.round(distance);
+    if (withinRange) {
+      setBadge(locationBadgeEl, 'success', 'Within allowed range');
+      locationDetailsEl.textContent = `You are about ${roundedDistance} meters from ${publicConfig.site_name}. Allowed radius: ${publicConfig.geofence.radius_meters} meters.`;
+    } else {
+      setBadge(locationBadgeEl, 'danger', 'Outside allowed range');
+      locationDetailsEl.textContent = `You are about ${roundedDistance} meters away. Move closer to ${publicConfig.site_name} before scanning.`;
+    }
+  }
+
+  function startLocationWatch() {
+    if (!('geolocation' in navigator)) {
+      setBadge(locationBadgeEl, 'warning', 'Location unsupported');
+      locationDetailsEl.textContent = 'This browser does not support geolocation.';
+      return;
+    }
+
+    if (locationWatchId !== null) {
+      return;
+    }
+
+    locationWatchId = navigator.geolocation.watchPosition(
+      (position) => {
+        currentLocation = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        };
+        refreshLocationState();
+      },
+      (error) => {
+        setBadge(locationBadgeEl, 'warning', 'Location unavailable');
+        locationDetailsEl.textContent = `Location access failed: ${error.message}`;
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 10000,
+        timeout: 10000,
+      }
+    );
+  }
+
+  async function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setScanResult('Camera unsupported', 'This browser does not support camera access.', 'danger');
+      return;
+    }
+
+    try {
+      currentStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+        audio: false,
+      });
+      videoEl.srcObject = currentStream;
+      setCameraBadge('Camera ready', 'success');
+      setScanResult('Camera started', 'You can now scan your face.', 'success');
+    } catch (error) {
+      setCameraBadge('Camera blocked', 'danger');
+      setScanResult('Camera access failed', error.message, 'danger');
+    }
+  }
+
+  function stopCamera() {
+    if (currentStream) {
+      currentStream.getTracks().forEach((track) => track.stop());
+      currentStream = null;
+      videoEl.srcObject = null;
+    }
+    setCameraBadge('Camera idle', 'neutral');
+  }
+
+  async function captureAndScan() {
+    if (!currentStream) {
+      await startCamera();
+      if (!currentStream) {
+        return;
+      }
+    }
+
+    if (!videoEl.videoWidth || !videoEl.videoHeight) {
+      setScanResult('Camera warming up', 'Wait a second and try scanning again.', 'warning');
+      return;
+    }
+
+    if (publicConfig.geofence.enabled && currentLocation.latitude === null) {
+      setScanResult('Location required', 'Allow location access before scanning.', 'warning');
+      return;
+    }
+
+    canvasEl.width = videoEl.videoWidth;
+    canvasEl.height = videoEl.videoHeight;
+    const ctx = canvasEl.getContext('2d');
+    ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+
+    setScanResult('Scanning...', 'Uploading the captured image for face recognition.', 'neutral');
+
+    const blob = await new Promise((resolve) => canvasEl.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob) {
+      setScanResult('Capture failed', 'Could not create an image from the camera frame.', 'danger');
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('image', blob, 'capture.jpg');
+    if (currentLocation.latitude !== null) {
+      formData.append('latitude', String(currentLocation.latitude));
+      formData.append('longitude', String(currentLocation.longitude));
+    }
+    if (currentLocation.accuracy !== null) {
+      formData.append('accuracy', String(currentLocation.accuracy));
+    }
+
+    try {
+      const response = await fetch('/api/user/scan', {
+        method: 'POST',
+        body: formData,
+      });
+      const result = await response.json();
+
+      if (result.status === 'recognised' && result.confirmation_url) {
+        setScanResult('Attendance marked', result.message, 'success');
+        window.setTimeout(() => {
+          window.location.href = result.confirmation_url;
+        }, 550);
+        return;
+      }
+
+      if (result.status === 'location_required' || result.status === 'out_of_range') {
+        setScanResult('Location check failed', result.message, 'warning');
+        return;
+      }
+
+      if (result.status === 'unknown') {
+        setScanResult('Face not recognised', result.message, 'danger');
+        return;
+      }
+
+      if (result.status === 'no_face') {
+        setScanResult('No face detected', result.message, 'warning');
+        return;
+      }
+
+      setScanResult('Scan failed', result.message || 'Unexpected response from server.', 'danger');
+    } catch (error) {
+      setScanResult('Request failed', error.message, 'danger');
+    }
+  }
+
+  function renderHistoryResults(payload) {
+    if (!payload.results || payload.results.length === 0) {
+      historyResultsEl.innerHTML = '<div class="empty">No matching person was found. Try the full name or exact person ID.</div>';
+      return;
+    }
+
+    historyResultsEl.innerHTML = payload.results.map((entry) => {
+      const person = entry.person;
+      const rows = entry.history.length > 0
+        ? entry.history.map((row) => `
+            <tr>
+              <td>${row.date}</td>
+              <td>${row.timestamp ? new Date(row.timestamp).toLocaleString() : '-'}</td>
+              <td>${row.status || '-'}</td>
+              <td>${row.confidence ?? '-'}</td>
+              <td>${row.marked_via || '-'}</td>
+            </tr>
+          `).join('')
+        : '<tr><td colspan="5">No attendance records yet.</td></tr>';
+
+      return `
+        <div class="card stack">
+          <div class="spaced">
+            <div>
+              <div style="font-size:1.08rem;font-weight:800;">${person.name}</div>
+              <div class="small">Person ID: <span class="mono">${person.person_id}</span>${person.role ? ` · Role: ${person.role}` : ''}</div>
+            </div>
+            <span class="badge ${entry.today_present ? 'badge-success' : 'badge-warning'}">
+              ${entry.today_present ? 'Present today' : 'Not marked today'}
+            </span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Timestamp</th>
+                  <th>Status</th>
+                  <th>Confidence</th>
+                  <th>Marked via</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('startCameraBtn').addEventListener('click', startCamera);
+  document.getElementById('stopCameraBtn').addEventListener('click', stopCamera);
+  document.getElementById('scanBtn').addEventListener('click', captureAndScan);
+
+  document.getElementById('historyForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const query = document.getElementById('historyQuery').value.trim();
+    if (!query) {
+      return;
+    }
+
+    historyResultsEl.innerHTML = '<div class="empty">Searching attendance history…</div>';
+    try {
+      const response = await fetch(`/api/user/history?query=${encodeURIComponent(query)}`);
+      const result = await response.json();
+      renderHistoryResults(result);
+    } catch (error) {
+      historyResultsEl.innerHTML = `<div class="empty">Search failed: ${error.message}</div>`;
+    }
+  });
+
+  startLocationWatch();
+  refreshLocationState();
+</script>
+{% endblock %}

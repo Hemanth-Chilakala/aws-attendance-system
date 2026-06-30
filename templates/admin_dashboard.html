@@ -1,0 +1,371 @@
+{% extends "base.html" %}
+{% block title %}Admin Portal · Smart Attendance{% endblock %}
+
+{% block content %}
+  <section class="hero">
+    <div class="card stack">
+      <div>
+        <h2>Admin Dashboard</h2>
+        <p class="section-subtitle">
+          Register people, monitor today's attendance live, review absentees, export CSV,
+          and manage registered persons.
+        </p>
+      </div>
+      <div class="row">
+        <span id="awsBadge" class="badge {{ 'badge-success' if aws_connected else 'badge-danger' }}">
+          AWS {{ 'connected' if aws_connected else 'not connected' }}
+        </span>
+        <span id="refreshBadge" class="badge badge-neutral">Live refresh enabled</span>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div class="spaced">
+        <div>
+          <div class="small">Quick actions</div>
+          <div style="font-size: 1.15rem; font-weight: 800; margin-top: 6px;">Admin controls</div>
+        </div>
+      </div>
+      <div class="row">
+        <button id="refreshBtn" class="btn btn-primary" type="button">Refresh Data</button>
+        <a class="btn btn-secondary" href="/api/admin/export.csv">Export Attendance CSV</a>
+      </div>
+      <form method="post" action="{{ url_for('admin_logout') }}">
+        <button class="btn btn-danger" type="submit">Logout</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="stats-grid" style="margin-bottom: 18px;">
+    <div class="stat-card">
+      <div class="stat-label">Total registered</div>
+      <div id="statRegistered" class="stat-value">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Present today</div>
+      <div id="statPresent" class="stat-value">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Absent today</div>
+      <div id="statAbsent" class="stat-value">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Attendance date</div>
+      <div id="statDate" class="stat-value" style="font-size:1.1rem;">—</div>
+    </div>
+  </section>
+
+  <section class="grid-2" style="margin-bottom: 18px;">
+    <div class="card stack">
+      <div>
+        <div class="section-title">Register Person</div>
+        <div class="section-subtitle">Add a new person to AWS Rekognition and the local persons table.</div>
+      </div>
+      <form id="registerForm">
+        <div class="grid-2">
+          <label>
+            Name
+            <input type="text" name="name" placeholder="Full name" required>
+          </label>
+          <label>
+            Role
+            <input type="text" name="role" placeholder="Optional role">
+          </label>
+        </div>
+        <label>
+          Person ID (optional)
+          <input type="text" name="person_id" placeholder="Example: EMP-1001">
+        </label>
+        <label>
+          Face photo
+          <input type="file" name="image" accept="image/*" required>
+        </label>
+        <button class="btn btn-primary" type="submit">Register Person</button>
+      </form>
+      <div id="registerMessage" class="empty">No registration activity yet.</div>
+    </div>
+
+    <div class="card stack">
+      <div class="section-title">Today's Attendance Lists</div>
+      <div class="grid-2">
+        <div class="stack">
+          <div class="spaced">
+            <div style="font-weight:800;">Present</div>
+            <span id="presentCountBadge" class="badge badge-success">0 people</span>
+          </div>
+          <div id="presentList" class="stack">
+            <div class="empty">No present records yet.</div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="spaced">
+            <div style="font-weight:800;">Absent</div>
+            <span id="absentCountBadge" class="badge badge-warning">0 people</span>
+          </div>
+          <div id="absentList" class="stack">
+            <div class="empty">No absentees to show.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card stack" style="margin-bottom: 18px;">
+    <div class="spaced">
+      <div>
+        <div class="section-title">Registered Persons</div>
+        <div class="section-subtitle">Delete a person from the registry and remove their face from AWS if a face ID exists.</div>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Person ID</th>
+            <th>Name</th>
+            <th>Role</th>
+            <th>Created</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="personsTableBody">
+          <tr><td colspan="5">Loading registered persons…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card stack">
+    <div class="spaced">
+      <div>
+        <div class="section-title">All Attendance Records</div>
+        <div class="section-subtitle">Complete attendance log from SQLite, newest first.</div>
+      </div>
+      <span id="recordCountBadge" class="badge badge-neutral">0 records</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Person ID</th>
+            <th>Name</th>
+            <th>Date</th>
+            <th>Timestamp</th>
+            <th>Status</th>
+            <th>Confidence</th>
+            <th>Marked via</th>
+            <th>IP</th>
+            <th>Location</th>
+          </tr>
+        </thead>
+        <tbody id="recordsTableBody">
+          <tr><td colspan="10">Loading attendance records…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const registerMessageEl = document.getElementById('registerMessage');
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function escapeAttribute(value) {
+    return escapeHtml(value);
+  }
+  const presentListEl = document.getElementById('presentList');
+  const absentListEl = document.getElementById('absentList');
+  const personsTableBodyEl = document.getElementById('personsTableBody');
+  const recordsTableBodyEl = document.getElementById('recordsTableBody');
+
+  function setRegisterMessage(text, variant = 'neutral') {
+    registerMessageEl.className = 'empty';
+    registerMessageEl.style.background = variant === 'success' ? '#f0fdf4' : variant === 'danger' ? '#fef2f2' : '#fbfdff';
+    registerMessageEl.style.borderColor = variant === 'success' ? '#a7f3d0' : variant === 'danger' ? '#fecaca' : '#d9e2ec';
+    registerMessageEl.textContent = text;
+  }
+
+  async function fetchJSON(url, options = {}) {
+    const response = await fetch(url, options);
+    const data = await response.json();
+    if (!response.ok) {
+      if (response.status === 401) {
+        window.location.href = '/admin';
+        throw new Error('Admin session expired.');
+      }
+      throw new Error(data.message || data.error || 'Request failed');
+    }
+    return data;
+  }
+
+  function renderSimpleCards(container, items, emptyMessage, formatter) {
+    if (!items || items.length === 0) {
+      container.innerHTML = `<div class="empty">${emptyMessage}</div>`;
+      return;
+    }
+
+    container.innerHTML = items.map(formatter).join('');
+  }
+
+  function renderOverview(data) {
+    document.getElementById('statRegistered').textContent = data.total_registered || 0;
+    document.getElementById('statPresent').textContent = data.present || 0;
+    document.getElementById('statAbsent').textContent = data.absent || 0;
+    document.getElementById('statDate').textContent = data.date || '—';
+
+    document.getElementById('presentCountBadge').textContent = `${data.present || 0} people`;
+    document.getElementById('absentCountBadge').textContent = `${data.absent || 0} people`;
+    document.getElementById('awsBadge').textContent = `AWS ${data.aws_connected ? 'connected' : 'not connected'}`;
+    document.getElementById('awsBadge').className = `badge ${data.aws_connected ? 'badge-success' : 'badge-danger'}`;
+
+    renderSimpleCards(
+      presentListEl,
+      data.present_list,
+      'No one has been marked present today yet.',
+      (item) => `
+        <div class="list-item">
+          <div style="font-weight:800;">${escapeHtml(item.name)}</div>
+          <div class="small">${escapeHtml(item.role || 'No role')} · ${escapeHtml(item.timestamp || '-')}</div>
+          <div class="small">Confidence: ${escapeHtml(item.confidence ?? '-')} · Via: ${escapeHtml(item.marked_via || '-')}</div>
+        </div>
+      `
+    );
+
+    renderSimpleCards(
+      absentListEl,
+      data.absent_list,
+      'Everyone registered is marked present today.',
+      (item) => `
+        <div class="list-item">
+          <div style="font-weight:800;">${escapeHtml(item.name)}</div>
+          <div class="small">${escapeHtml(item.role || 'No role')} · <span class="mono">${escapeHtml(item.person_id)}</span></div>
+        </div>
+      `
+    );
+
+    if (!data.people || data.people.length === 0) {
+      personsTableBodyEl.innerHTML = '<tr><td colspan="5">No registered persons yet.</td></tr>';
+    } else {
+      personsTableBodyEl.innerHTML = data.people.map((person) => `
+        <tr>
+          <td class="mono">${escapeHtml(person.person_id)}</td>
+          <td>${escapeHtml(person.name)}</td>
+          <td>${escapeHtml(person.role || '-')}</td>
+          <td>${escapeHtml(person.created_at || '-')}</td>
+          <td>
+            <button
+              class="btn btn-danger delete-person-btn"
+              type="button"
+              data-person-id="${escapeAttribute(person.person_id)}"
+              data-person-name="${escapeAttribute(person.name)}"
+            >
+              Delete
+            </button>
+          </td>
+        </tr>
+      `).join('');
+    }
+  }
+
+  function renderRecords(payload) {
+    document.getElementById('recordCountBadge').textContent = `${payload.count || 0} records`;
+    if (!payload.records || payload.records.length === 0) {
+      recordsTableBodyEl.innerHTML = '<tr><td colspan="10">No attendance records yet.</td></tr>';
+      return;
+    }
+
+    recordsTableBodyEl.innerHTML = payload.records.map((record) => `
+      <tr>
+        <td>${escapeHtml(record.id)}</td>
+        <td class="mono">${escapeHtml(record.person_id || '-')}</td>
+        <td>${escapeHtml(record.name || '-')}</td>
+        <td>${escapeHtml(record.date || '-')}</td>
+        <td>${escapeHtml(record.timestamp || '-')}</td>
+        <td>${escapeHtml(record.status || '-')}</td>
+        <td>${escapeHtml(record.confidence ?? '-')}</td>
+        <td>${escapeHtml(record.marked_via || '-')}</td>
+        <td class="mono">${escapeHtml(record.source_ip || '-')}</td>
+        <td>${escapeHtml(record.location_status || '-')}</td>
+      </tr>
+    `).join('');
+  }
+
+  async function refreshAll() {
+    document.getElementById('refreshBadge').textContent = 'Refreshing…';
+    try {
+      const [overview, records] = await Promise.all([
+        fetchJSON('/api/admin/overview'),
+        fetchJSON('/api/admin/records'),
+      ]);
+      renderOverview(overview);
+      renderRecords(records);
+      document.getElementById('refreshBadge').textContent = 'Last refresh successful';
+      document.getElementById('refreshBadge').className = 'badge badge-success';
+    } catch (error) {
+      document.getElementById('refreshBadge').textContent = error.message;
+      document.getElementById('refreshBadge').className = 'badge badge-danger';
+    }
+  }
+
+  async function deletePerson(personId, personName) {
+    const ok = window.confirm(`Delete ${personName} (${personId}) from registered persons? Historical attendance rows will be kept.`);
+    if (!ok) {
+      return;
+    }
+
+    try {
+      const result = await fetchJSON(`/api/admin/persons/${encodeURIComponent(personId)}`, {
+        method: 'DELETE',
+      });
+      setRegisterMessage(result.message, 'success');
+      await refreshAll();
+    } catch (error) {
+      setRegisterMessage(error.message, 'danger');
+    }
+  }
+
+  window.deletePerson = deletePerson;
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('.delete-person-btn');
+    if (!button) {
+      return;
+    }
+    deletePerson(button.dataset.personId, button.dataset.personName);
+  });
+
+  document.getElementById('registerForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    setRegisterMessage('Registering person…');
+
+    try {
+      const result = await fetchJSON('/api/admin/register', {
+        method: 'POST',
+        body: formData,
+      });
+      setRegisterMessage(`Registered ${result.name} with ID ${result.person_id}.`, 'success');
+      form.reset();
+      await refreshAll();
+    } catch (error) {
+      setRegisterMessage(error.message, 'danger');
+    }
+  });
+
+  document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+
+  refreshAll();
+  window.setInterval(refreshAll, 20000);
+</script>
+{% endblock %}

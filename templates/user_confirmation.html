@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Attendance Confirmed · Smart Attendance{% endblock %}
+
+{% block content %}
+  <div class="center-shell">
+    <div class="card confirm-card stack">
+      <div class="big-icon">✓</div>
+      <div>
+        <h2 class="section-title" style="margin-bottom: 6px;">You are marked present today</h2>
+        <p class="section-subtitle">
+          {% if already_marked %}
+            Your attendance had already been recorded earlier today, so no duplicate entry was created.
+          {% else %}
+            Your attendance has been recorded successfully.
+          {% endif %}
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="stat-card">
+          <div class="stat-label">Name</div>
+          <div class="stat-value" style="font-size: 1.2rem;">{{ person.name }}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Person ID</div>
+          <div class="stat-value mono" style="font-size: 1.05rem;">{{ person.person_id }}</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="stat-card">
+          <div class="stat-label">Marked on</div>
+          <div class="stat-value" style="font-size: 1.05rem;">{{ record.date }}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Timestamp</div>
+          <div class="stat-value" style="font-size: 1.05rem;">{{ record.timestamp }}</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <a class="btn btn-primary" href="{{ url_for('dashboard') }}">Back to User Portal</a>
+        <a class="btn btn-secondary" href="{{ url_for('dashboard') }}#history">Check History Again</a>
+      </div>
+    </div>
+  </div>
+{% endblock %}
